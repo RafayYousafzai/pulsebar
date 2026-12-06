@@ -1,6 +1,6 @@
 # PulseBar
 
-An ultra-lightweight, native macOS menu bar per-app audio controller, output router, and Now Playing bar—built in **Swift 6**, **AppKit + SwiftUI**, and Apple's native **CoreAudio Process Tap API (`CATapDescription`)** with **zero virtual audio drivers**.
+An ultra-lightweight, native macOS menu bar per-app audio controller and output router—built in **Swift 6**, **AppKit + SwiftUI**, and Apple's native **CoreAudio Process Tap API (`CATapDescription`)** with **zero virtual audio drivers**.
 
 ---
 
@@ -15,8 +15,7 @@ Most macOS volume mixers install a virtual HAL audio driver that hijacks your sy
 - **Crash-Proof Unmuting**: Active taps use `CATapMutedWhenTapped`, so `coreaudiod` immediately restores direct hardware audio if PulseBar quits—even on force-quit.
 - **Real macOS Liquid Glass UI**: Floating borderless `NSPanel` backed by `NSGlassEffectView` (`26pt` continuous corners, concentric frosted cards, 120 Hz zero-lag pill sliders).
 - **Per-App Volume, Mute & Output Routing**: Adjust any app from `0–100%`, one-click mute/unmute, or route individual apps to different output devices (e.g., Music on MacBook Speakers while calls stay on AirPods).
-- **Smart Helper Grouping**: Automatically merges browser and Electron audio helper processes (`Google Chrome Helper`, `com.apple.WebKit.GPU`, `Spotify Helper`) into clean single app rows with native icons.
-- **Now Playing Controls**: Auto-hiding footer bar with Play/Pause/Next/Previous for Apple Music, Spotify, browsers, and media players.
+- **Smart Helper Grouping**: Automatically merges browser and Electron audio helper processes (`Google Chrome Helper`, `com.apple.WebKit.GPU`, `Spotify Helper`) into clean single app rows with native icons, and removes apps automatically as soon as audio stops.
 - **Persistent Preferences & Launch at Login**: Remembers per-app volume, mute state, custom output device, and menu bar icon style across restarts.
 
 ---
@@ -76,14 +75,11 @@ Sources/
     │   ├── DSPBufferProcessor.swift    # Lock-free real-time gain ramp, resampling & metering
     │   ├── ProcessResolver.swift       # Helper PID -> parent .app grouping
     │   └── ProcessTapController.swift  # CATapDescription + private clock-locked aggregate device
-    ├── Media/
-    │   └── NowPlayingController.swift  # DistributedNotificationCenter + active-app media controls
     ├── Storage/
     │   └── PreferencesStore.swift      # UserDefaults persistence & SMAppService Launch at Login
     └── UI/
         ├── AppAudioRowView.swift
         ├── MasterVolumeSection.swift
-        ├── NowPlayingBarView.swift
         ├── PopoverRootView.swift
         └── SmoothVolumeSlider.swift
 ```

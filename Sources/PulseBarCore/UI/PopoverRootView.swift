@@ -3,28 +3,13 @@ import SwiftUI
 
 public struct PopoverRootView: View {
     public let engine: AudioMixerEngine
-    public let nowPlaying: NowPlayingController
-    public var onStructureChanged: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var launchAtLogin: Bool = false
     @State private var iconStyle: MenuBarIconStyle = .equalizerCircle
 
-    public init(
-        engine: AudioMixerEngine,
-        nowPlaying: NowPlayingController,
-        onStructureChanged: (() -> Void)? = nil
-    ) {
+    public init(engine: AudioMixerEngine) {
         self.engine = engine
-        self.nowPlaying = nowPlaying
-        self.onStructureChanged = onStructureChanged
-    }
-
-    private var layoutFingerprint: Int {
-        var hasher = Hasher()
-        hasher.combine(min(engine.apps.count, 6))
-        hasher.combine(nowPlaying.currentItem != nil)
-        return hasher.finalize()
     }
 
     public var body: some View {
@@ -71,7 +56,7 @@ public struct PopoverRootView: View {
                                     .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.11 : 0.45), lineWidth: 0.5)
                             )
                     )
-                } else if engine.apps.count <= 5 {
+                } else if engine.apps.count <= 6 {
                     VStack(spacing: 7) {
                         appRows
                     }
@@ -81,11 +66,9 @@ public struct PopoverRootView: View {
                             appRows
                         }
                     }
-                    .frame(maxHeight: 295)
+                    .frame(maxHeight: 320)
                 }
             }
-
-            NowPlayingBarView(controller: nowPlaying)
 
             HStack {
                 Text("Double-click any slider to reset")
@@ -148,9 +131,6 @@ public struct PopoverRootView: View {
         .onAppear {
             launchAtLogin = engine.preferences.launchAtLoginEnabled
             iconStyle = engine.preferences.menuBarIconStyle
-        }
-        .onChange(of: layoutFingerprint) { _, _ in
-            onStructureChanged?()
         }
     }
 

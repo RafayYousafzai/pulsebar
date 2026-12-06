@@ -24,6 +24,11 @@ public struct ManagedAudioApp: Identifiable {
 @MainActor
 @Observable
 public final class AudioMixerEngine {
+    /// Short 1.2s buffer only to prevent row flicker during instant track-skips.
+    private static let trackSkipGraceSeconds: CFAbsoluteTime = 1.2
+    /// Hold row for 3.5s after manual user interaction so it never vanishes mid-drag if audio pauses.
+    private static let interactionHoldSeconds: CFAbsoluteTime = 3.5
+
     public private(set) var outputDevices: [AudioOutputDevice] = []
     public private(set) var defaultOutputDeviceID: AudioObjectID?
     public private(set) var defaultOutputDeviceUID: String?
@@ -33,7 +38,7 @@ public final class AudioMixerEngine {
     public private(set) var apps: [ManagedAudioApp] = []
     public private(set) var isPopoverVisible: Bool = false
 
-    public var onActiveAppsUpdated: (([ManagedAudioApp]) -> Void)?
+    public var onAppsStructureChanged: (() -> Void)?
 
     public let preferences: PreferencesStore
     private let deviceManager: AudioDeviceManager
@@ -42,13 +47,17 @@ public final class AudioMixerEngine {
     private let hardwareVolumeQueue = DispatchQueue(label: "com.rafay.pulsebar.hw-volume", qos: .userInteractive)
     private let processListenerQueue = DispatchQueue(label: "com.rafay.pulsebar.process-listener")
     private var lastMasterSliderWriteTime: CFAbsoluteTime = 0
+
     private var processListListener: CoreAudioListenerToken?
-    private var perProcessListeners: [AudioObjectID: CoreAudioListenerToken] = [:]
+    private var perProcessListeners: [AudioObjectID: [CoreAudioListenerToken]] = [:]
     private var tapControllers: [String: ProcessTapController] = [:]
-    private var seenActiveBundleIDs: Set<String> = []
+    private var lastAudioActiveTime: [String: CFAbsoluteTime] = [:]
+    private var lastUserInteractionTime: [String: CFAbsoluteTime] = [:]
 
     private var meterTimer: Timer?
+    private var liveDiscoveryTimer: Timer?
     private var deviceRebuildWorkItem: DispatchWorkItem?
+    private var graceExpiryWorkItem: DispatchWorkItem?
     private var workspaceTerminationObserver: NSObjectProtocol?
     private var appWillTerminateObserver: NSObjectProtocol?
 
@@ -79,7 +88,6 @@ public final class AudioMixerEngine {
         deviceManager.onMasterVolumeChanged = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                // Avoid hardware echo jitter while user is actively dragging the Master slider
                 if CFAbsoluteTimeGetCurrent() - self.lastMasterSliderWriteTime < 0.20 {
                     return
                 }
@@ -122,15 +130,16 @@ public final class AudioMixerEngine {
     }
 
     public func shutdown() {
-        meterTimer?.invalidate()
-        meterTimer = nil
+        stopVisibleTimers()
         deviceRebuildWorkItem?.cancel()
         deviceRebuildWorkItem = nil
+        graceExpiryWorkItem?.cancel()
+        graceExpiryWorkItem = nil
 
         processListListener?.invalidate()
         processListListener = nil
-        for token in perProcessListeners.values {
-            token.invalidate()
+        for tokens in perProcessListeners.values {
+            for token in tokens { token.invalidate() }
         }
         perProcessListeners.removeAll()
         deviceManager.stopMonitoring()
@@ -150,7 +159,7 @@ public final class AudioMixerEngine {
         tapControllers.removeAll()
     }
 
-    // MARK: - Popover Visibility & Zero-CPU Idle Cleanup
+    // MARK: - Panel Visibility & Live Updates
 
     public func setPopoverVisible(_ visible: Bool) {
         guard isPopoverVisible != visible else { return }
@@ -160,11 +169,9 @@ public final class AudioMixerEngine {
             checkAndApplyHardwareDeviceChanges()
             refreshMasterVolumeState()
             refreshAudioProcesses()
-            startMeterTimer()
+            startVisibleTimers()
         } else {
-            meterTimer?.invalidate()
-            meterTimer = nil
-            // Release any taps that were returned to 100% / Unmuted / System Default while popover was open
+            stopVisibleTimers()
             reconcileAllTaps()
             for idx in apps.indices {
                 apps[idx].meterLevel = 0.0
@@ -172,13 +179,29 @@ public final class AudioMixerEngine {
         }
     }
 
-    private func startMeterTimer() {
-        meterTimer?.invalidate()
+    private func startVisibleTimers() {
+        stopVisibleTimers()
+
         meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.pollMeters()
             }
         }
+
+        // Poll process output state every 0.8s while panel is visible so browser tab closures
+        // and paused streams disappear automatically in real time without reopening.
+        liveDiscoveryTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshAudioProcesses()
+            }
+        }
+    }
+
+    private func stopVisibleTimers() {
+        meterTimer?.invalidate()
+        meterTimer = nil
+        liveDiscoveryTimer?.invalidate()
+        liveDiscoveryTimer = nil
     }
 
     private func pollMeters() {
@@ -252,6 +275,7 @@ public final class AudioMixerEngine {
         if clamped > 0.005 && apps[idx].isMuted {
             apps[idx].isMuted = false
         }
+        lastUserInteractionTime[bundleID] = CFAbsoluteTimeGetCurrent()
         persistAppPreference(apps[idx])
         reconcileTap(for: apps[idx])
     }
@@ -262,6 +286,7 @@ public final class AudioMixerEngine {
         if apps[idx].isMuted {
             apps[idx].meterLevel = 0.0
         }
+        lastUserInteractionTime[bundleID] = CFAbsoluteTimeGetCurrent()
         persistAppPreference(apps[idx])
         reconcileTap(for: apps[idx])
     }
@@ -269,6 +294,7 @@ public final class AudioMixerEngine {
     public func setAppOutputDevice(uid: String?, for bundleID: String) {
         guard let idx = apps.firstIndex(where: { $0.id == bundleID }) else { return }
         apps[idx].customOutputDeviceUID = uid
+        lastUserInteractionTime[bundleID] = CFAbsoluteTimeGetCurrent()
         persistAppPreference(apps[idx])
         reconcileTap(for: apps[idx])
     }
@@ -280,7 +306,6 @@ public final class AudioMixerEngine {
             apps[idx].isMuted = false
             apps[idx].customOutputDeviceUID = nil
         }
-        // Tear down all taps immediately on explicit Reset
         for controller in tapControllers.values {
             controller.teardown()
         }
@@ -300,7 +325,7 @@ public final class AudioMixerEngine {
         }
     }
 
-    // MARK: - Hardware Device Change Detection (Ignores Self-Created Private Aggregates!)
+    // MARK: - Hardware Device Change Detection
 
     private func refreshMasterVolumeState() {
         canControlMasterVolume = deviceManager.canControlMasterVolume()
@@ -324,9 +349,6 @@ public final class AudioMixerEngine {
         let newDefaultID = deviceManager.defaultOutputDeviceID()
         let newDefaultUID = deviceManager.defaultOutputDeviceUID()
 
-        // CRITICAL: Creating/destroying our own private AudioAggregateDevice triggers
-        // kAudioHardwarePropertyDevices on macOS. Ignore it completely unless real hardware
-        // devices, their sample rates, or the default output device actually changed!
         guard newDevices != outputDevices || newDefaultID != defaultOutputDeviceID || newDefaultUID != defaultOutputDeviceUID else {
             return
         }
@@ -338,30 +360,42 @@ public final class AudioMixerEngine {
         reconcileAllTaps()
     }
 
-    // MARK: - Process Discovery & Tap Reconciliation
+    // MARK: - Live Process Discovery & Automatic Removal When Audio Stops
 
     public func refreshAudioProcesses() {
+        let now = CFAbsoluteTimeGetCurrent()
         let snapshot = ProcessResolver.snapshotAudioApps()
         syncPerProcessListeners(with: snapshot)
 
+        let previousIDs = apps.map(\.id)
         var existingByID: [String: ManagedAudioApp] = [:]
         for app in apps {
             existingByID[app.id] = app
         }
 
+        let liveSnapshotIDs = Set(snapshot.map(\.id))
+        lastAudioActiveTime = lastAudioActiveTime.filter { liveSnapshotIDs.contains($0.key) }
+        lastUserInteractionTime = lastUserInteractionTime.filter { liveSnapshotIDs.contains($0.key) }
+
         var nextApps: [ManagedAudioApp] = []
+        var hasPendingGraceExpiry = false
 
         for group in snapshot {
             if group.isRunningOutput {
-                seenActiveBundleIDs.insert(group.id)
+                lastAudioActiveTime[group.id] = now
             }
 
-            let savedPref = preferences.preference(for: group.id)
-            let shouldDisplay = group.isRunningOutput
-                || seenActiveBundleIDs.contains(group.id)
-                || savedPref.isCustomized
+            let withinTrackSkipGrace = (now - (lastAudioActiveTime[group.id] ?? -1000)) < Self.trackSkipGraceSeconds
+            let withinInteractionHold = (now - (lastUserInteractionTime[group.id] ?? -1000)) < Self.interactionHoldSeconds
 
+            if !group.isRunningOutput && (withinTrackSkipGrace || withinInteractionHold) {
+                hasPendingGraceExpiry = true
+            }
+
+            let shouldDisplay = group.isRunningOutput || withinTrackSkipGrace || withinInteractionHold
             guard shouldDisplay else { continue }
+
+            let savedPref = preferences.preference(for: group.id)
 
             if var current = existingByID[group.id] {
                 current.displayName = group.displayName
@@ -391,17 +425,33 @@ public final class AudioMixerEngine {
             $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
         }
 
-        let liveIDs = Set(nextApps.map(\.id))
-        seenActiveBundleIDs.formIntersection(Set(snapshot.map(\.id)))
+        let nextIDs = nextApps.map(\.id)
+        let nextIDSet = Set(nextIDs)
 
-        for (bundleID, tap) in tapControllers where !liveIDs.contains(bundleID) {
+        // Tear down taps for any app that stopped playing or quit
+        for (bundleID, tap) in tapControllers where !nextIDSet.contains(bundleID) {
             tap.teardown()
             tapControllers.removeValue(forKey: bundleID)
         }
 
         self.apps = nextApps
         reconcileAllTaps()
-        onActiveAppsUpdated?(nextApps)
+
+        if previousIDs != nextIDs {
+            onAppsStructureChanged?()
+        }
+
+        // Even when the panel is closed, schedule one cleanup pass after grace expires so background taps tear down cleanly
+        if hasPendingGraceExpiry && !isPopoverVisible {
+            graceExpiryWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.refreshAudioProcesses()
+                }
+            }
+            graceExpiryWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.trackSkipGraceSeconds + 0.2, execute: item)
+        }
     }
 
     private func syncPerProcessListeners(with groups: [ResolvedAudioAppGroup]) {
@@ -412,29 +462,37 @@ public final class AudioMixerEngine {
             }
         }
 
-        for (objID, token) in perProcessListeners where !allLiveObjectIDs.contains(objID) {
-            token.invalidate()
+        for (objID, tokens) in perProcessListeners where !allLiveObjectIDs.contains(objID) {
+            for token in tokens { token.invalidate() }
             perProcessListeners.removeValue(forKey: objID)
         }
 
         for objID in allLiveObjectIDs where perProcessListeners[objID] == nil {
-            perProcessListeners[objID] = CoreAudioListenerToken(
-                objectID: objID,
-                selector: kAudioProcessPropertyIsRunningOutput,
-                queue: processListenerQueue
-            ) { [weak self] in
+            let notifyChange: @Sendable () -> Void = { [weak self] in
                 Task { @MainActor [weak self] in
                     self?.refreshAudioProcesses()
                 }
             }
+            perProcessListeners[objID] = [
+                CoreAudioListenerToken(
+                    objectID: objID,
+                    selector: kAudioProcessPropertyIsRunningOutput,
+                    queue: processListenerQueue,
+                    handler: notifyChange
+                ),
+                CoreAudioListenerToken(
+                    objectID: objID,
+                    selector: kAudioProcessPropertyIsRunning,
+                    queue: processListenerQueue,
+                    handler: notifyChange
+                )
+            ]
         }
     }
 
     private func desiredConfiguration(for app: ManagedAudioApp) -> ProcessTapController.Configuration? {
         guard !app.processObjectIDs.isEmpty else { return nil }
 
-        // Keep an already-created tap alive at 1.0 unity gain while the popover is still open
-        // so dragging sliders back and forth across 100% never tears down / recreates CoreAudio devices.
         let keepWarmWhileDragging = isPopoverVisible && tapControllers[app.id] != nil
         guard app.requiresActiveTap || keepWarmWhileDragging else {
             return nil

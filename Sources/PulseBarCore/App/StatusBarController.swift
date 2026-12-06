@@ -79,7 +79,6 @@ public final class StatusBarController: NSObject {
     private static let shadowMarginTop: CGFloat = 6.0
 
     private let engine: AudioMixerEngine
-    private let nowPlaying: NowPlayingController
     private let statusItem: NSStatusItem
     private var panel: LiquidGlassPanel!
     private var hostingView: NSHostingView<PopoverRootView>!
@@ -90,14 +89,20 @@ public final class StatusBarController: NSObject {
     private var iconObserver: NSObjectProtocol?
     private var isPanelVisible = false
 
-    public init(engine: AudioMixerEngine, nowPlaying: NowPlayingController) {
+    public init(engine: AudioMixerEngine) {
         self.engine = engine
-        self.nowPlaying = nowPlaying
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
         configureLiquidGlassPanel()
         configureStatusButton()
+
+        engine.onAppsStructureChanged = { [weak self] in
+            // Wait one runloop tick so NSHostingView commits the updated SwiftUI hierarchy before measuring fittingSize
+            DispatchQueue.main.async { [weak self] in
+                self?.syncPanelHeightIfNeeded()
+            }
+        }
 
         iconObserver = NotificationCenter.default.addObserver(
             forName: .pulseBarIconStyleDidChange,
@@ -111,10 +116,7 @@ public final class StatusBarController: NSObject {
     }
 
     private func configureLiquidGlassPanel() {
-        var callbackBox: (() -> Void)?
-        let rootView = PopoverRootView(engine: engine, nowPlaying: nowPlaying) {
-            callbackBox?()
-        }
+        let rootView = PopoverRootView(engine: engine)
         let hosting = NSHostingView(rootView: rootView)
         hosting.translatesAutoresizingMaskIntoConstraints = false
 
@@ -135,8 +137,6 @@ public final class StatusBarController: NSObject {
         createdPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         createdPanel.isOpaque = false
         createdPanel.backgroundColor = .clear
-        // CRITICAL: hasShadow = false prevents macOS WindowServer from drawing a rectangular
-        // 1px dark window border outside the 26pt rounded Liquid Glass corners!
         createdPanel.hasShadow = false
         createdPanel.isMovable = false
         createdPanel.hidesOnDeactivate = false
@@ -144,12 +144,10 @@ public final class StatusBarController: NSObject {
             self?.closePopover()
         }
 
-        // Transparent outer wrapper with margin for our custom 26pt rounded drop shadow
         let outerContainer = NSView(frame: NSRect(origin: .zero, size: totalSize))
         outerContainer.wantsLayer = true
         outerContainer.layer?.backgroundColor = NSColor.clear.cgColor
 
-        // Exterior-only rounded shadow caster (never darkens the translucent Liquid Glass interior)
         let shadowView = ExteriorRoundedShadowView(frame: NSRect(origin: .zero, size: totalSize))
         shadowView.translatesAutoresizingMaskIntoConstraints = false
         shadowView.cornerRadius = Self.cardCornerRadius
@@ -162,7 +160,6 @@ public final class StatusBarController: NSObject {
         outerContainer.addSubview(shadowView)
         self.exteriorShadowView = shadowView
 
-        // Native Liquid Glass view (static fast shader: effectIsInteractive = false for 120Hz zero-lag dragging)
         let cardView: NSView
         if #available(macOS 26.0, *) {
             let glassView = NSGlassEffectView(frame: .zero)
@@ -201,7 +198,6 @@ public final class StatusBarController: NSObject {
         }
         outerContainer.addSubview(cardView)
 
-        // Crisp 0.75pt specular Liquid Glass edge highlight
         let rimView = PassThroughRimView(frame: .zero)
         rimView.translatesAutoresizingMaskIntoConstraints = false
         rimView.wantsLayer = true
@@ -214,15 +210,15 @@ public final class StatusBarController: NSObject {
         outerContainer.addSubview(rimView)
 
         NSLayoutConstraint.activate([
-            cardView.leadingAnchor.constraint(equalTo: outerContainer.leadingAnchor, constant: Self.shadowMarginSide),
-            cardView.trailingAnchor.constraint(equalTo: outerContainer.trailingAnchor, constant: -Self.shadowMarginSide),
-            cardView.topAnchor.constraint(equalTo: outerContainer.topAnchor, constant: Self.shadowMarginTop),
-            cardView.bottomAnchor.constraint(equalTo: outerContainer.bottomAnchor, constant: -Self.shadowMarginBottom),
-
             shadowView.leadingAnchor.constraint(equalTo: outerContainer.leadingAnchor),
             shadowView.trailingAnchor.constraint(equalTo: outerContainer.trailingAnchor),
             shadowView.topAnchor.constraint(equalTo: outerContainer.topAnchor),
             shadowView.bottomAnchor.constraint(equalTo: outerContainer.bottomAnchor),
+
+            cardView.leadingAnchor.constraint(equalTo: outerContainer.leadingAnchor, constant: Self.shadowMarginSide),
+            cardView.trailingAnchor.constraint(equalTo: outerContainer.trailingAnchor, constant: -Self.shadowMarginSide),
+            cardView.topAnchor.constraint(equalTo: outerContainer.topAnchor, constant: Self.shadowMarginTop),
+            cardView.bottomAnchor.constraint(equalTo: outerContainer.bottomAnchor, constant: -Self.shadowMarginBottom),
 
             rimView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
             rimView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
@@ -233,12 +229,6 @@ public final class StatusBarController: NSObject {
         createdPanel.contentView = outerContainer
         self.hostingView = hosting
         self.panel = createdPanel
-
-        callbackBox = { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.syncPanelHeightIfNeeded()
-            }
-        }
     }
 
     private func configureStatusButton() {
@@ -246,8 +236,6 @@ public final class StatusBarController: NSObject {
         button.appearsDisabled = false
         button.target = self
         button.action = #selector(handleStatusItemClick(_:))
-        // Trigger immediately on mouseDown (like Apple Control Center) so open & close are instantaneous
-        // and never race between mouseDown/mouseUp!
         button.sendAction(on: [.leftMouseDown, .rightMouseUp])
         refreshStatusIcon()
     }
@@ -351,6 +339,7 @@ public final class StatusBarController: NSObject {
 
     private func openPanel(below button: NSStatusBarButton) {
         engine.setPopoverVisible(true)
+        hostingView.invalidateIntrinsicContentSize()
         hostingView.layoutSubtreeIfNeeded()
         let cardSize = hostingView.fittingSize
         let frame = anchoredWindowFrame(forCardSize: cardSize, below: button)
@@ -375,11 +364,14 @@ public final class StatusBarController: NSObject {
 
     private func syncPanelHeightIfNeeded() {
         guard isPanelVisible, let button = statusItem.button, button.window != nil else { return }
+        hostingView.invalidateIntrinsicContentSize()
         hostingView.layoutSubtreeIfNeeded()
         let cardSize = hostingView.fittingSize
         let nextFrame = anchoredWindowFrame(forCardSize: cardSize, below: button)
-        if abs(nextFrame.height - panel.frame.height) > 1.0 {
+        if abs(nextFrame.height - panel.frame.height) > 0.5 {
             panel.setFrame(nextFrame, display: true)
+            panel.contentView?.needsLayout = true
+            panel.contentView?.layoutSubtreeIfNeeded()
         }
     }
 
@@ -422,7 +414,6 @@ public final class StatusBarController: NSObject {
             let clickLocation = NSEvent.mouseLocation
             Task { @MainActor [weak self] in
                 guard let self, self.isPanelVisible else { return }
-                // Let statusItem.button handle its own click cleanly without double-toggling
                 if self.isMouseOverStatusButton(clickLocation) {
                     return
                 }

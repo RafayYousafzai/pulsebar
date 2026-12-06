@@ -30,8 +30,6 @@
     <true/>
     <key>NSAudioCaptureUsageDescription</key>
     <string>PulseBar uses macOS System Audio Taps to adjust per-app volume, mute individual apps, and route app audio without virtual drivers.</string>
-    <key>NSAppleEventsUsageDescription</key>
-    <string>PulseBar uses Apple Events to control Play, Pause, and Next/Previous tracks in Music and Spotify.</string>
     <key>AudioHardwarePowerHint</key>
     <string>None</string>
 </dict>
