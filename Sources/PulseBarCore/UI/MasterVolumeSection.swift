@@ -56,10 +56,10 @@ public struct MasterVolumeSection: View {
                         .padding(.vertical, 4)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(Color.white.opacity(colorScheme == .dark ? 0.12 : 0.45))
+                                .fill((colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.063)))
                                 .overlay(
                                     Capsule(style: .continuous)
-                                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.55), lineWidth: 0.5)
+                                        .strokeBorder((colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.077)), lineWidth: 0.5)
                                 )
                         )
                     }
@@ -81,7 +81,7 @@ public struct MasterVolumeSection: View {
                             Circle()
                                 .fill(engine.isMasterMuted
                                       ? Color.red.opacity(0.18)
-                                      : Color.white.opacity(colorScheme == .dark ? 0.12 : 0.48))
+                                      : (colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.067)))
                         )
                 }
                 .buttonStyle(.plain)
@@ -107,10 +107,10 @@ public struct MasterVolumeSection: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.white.opacity(colorScheme == .dark ? 0.08 : 0.38))
+                .fill((colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.053)))
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.15 : 0.55), lineWidth: 0.6)
+                        .strokeBorder((colorScheme == .dark ? Color.white.opacity(0.15) : Color.black.opacity(0.077)), lineWidth: 0.6)
                 )
         )
     }

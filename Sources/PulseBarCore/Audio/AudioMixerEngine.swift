@@ -55,7 +55,9 @@ public final class AudioMixerEngine {
     private var lastUserInteractionTime: [String: CFAbsoluteTime] = [:]
 
     private var meterTimer: Timer?
-    private var liveDiscoveryTimer: Timer?
+    private var processRefreshPending = false
+    private var pendingPreferences: [String: AppAudioPreference] = [:]
+    private var preferencesFlushItem: DispatchWorkItem?
     private var deviceRebuildWorkItem: DispatchWorkItem?
     private var graceExpiryWorkItem: DispatchWorkItem?
     private var workspaceTerminationObserver: NSObjectProtocol?
@@ -102,7 +104,7 @@ public final class AudioMixerEngine {
             queue: processListenerQueue
         ) { [weak self] in
             Task { @MainActor [weak self] in
-                self?.refreshAudioProcesses()
+                self?.scheduleProcessRefresh()
             }
         }
 
@@ -112,7 +114,7 @@ public final class AudioMixerEngine {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshAudioProcesses()
+                self?.scheduleProcessRefresh()
             }
         }
 
@@ -130,6 +132,8 @@ public final class AudioMixerEngine {
     }
 
     public func shutdown() {
+        flushPendingPreferences()
+        preferencesQueue.sync {} // make sure the last settings reach disk before quitting
         stopVisibleTimers()
         deviceRebuildWorkItem?.cancel()
         deviceRebuildWorkItem = nil
@@ -187,38 +191,48 @@ public final class AudioMixerEngine {
                 self?.pollMeters()
             }
         }
-
-        // Poll process output state every 0.8s while panel is visible so browser tab closures
-        // and paused streams disappear automatically in real time without reopening.
-        liveDiscoveryTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.refreshAudioProcesses()
-            }
-        }
+        // No process polling: the ProcessObjectList / IsRunningOutput / IsRunning listeners
+        // already report every change, and grace-period expiry is scheduled explicitly.
     }
 
     private func stopVisibleTimers() {
         meterTimer?.invalidate()
         meterTimer = nil
-        liveDiscoveryTimer?.invalidate()
-        liveDiscoveryTimer = nil
     }
 
     private func pollMeters() {
         guard isPopoverVisible else { return }
         for idx in apps.indices {
             let bundleID = apps[idx].id
+            let prev = apps[idx].meterLevel
+            var next: Float
             if apps[idx].isMuted {
-                apps[idx].meterLevel = 0.0
+                next = 0
             } else if let tap = tapControllers[bundleID], apps[idx].isRunningOutput {
                 let raw = tap.consumeMeterLevel()
-                let prev = apps[idx].meterLevel
-                apps[idx].meterLevel = raw >= prev ? raw : (prev * 0.72 + raw * 0.28)
+                next = raw >= prev ? raw : (prev * 0.72 + raw * 0.28)
             } else {
-                apps[idx].meterLevel *= 0.65
-                if apps[idx].meterLevel < 0.01 {
-                    apps[idx].meterLevel = 0.0
-                }
+                next = prev * 0.65
+                if next < 0.01 { next = 0 }
+            }
+            // Writing an unchanged value still invalidates the row (@Observable doesn't compare),
+            // so only write real changes.
+            if abs(next - prev) > 0.004 || (next == 0 && prev != 0) {
+                apps[idx].meterLevel = next
+            }
+        }
+    }
+
+    /// Coalesces bursts of CoreAudio notifications (a browser starting spawns several helper
+    /// processes, each firing listeners) into one refresh.
+    private func scheduleProcessRefresh() {
+        guard !processRefreshPending else { return }
+        processRefreshPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.processRefreshPending = false
+                self.refreshAudioProcesses()
             }
         }
     }
@@ -300,7 +314,13 @@ public final class AudioMixerEngine {
     }
 
     public func resetAllAppSettings() {
-        preferences.resetAll()
+        // Drop unsaved slider changes and reset on the same queue as writes, so a queued
+        // write can't resurrect a setting that was just reset.
+        pendingPreferences.removeAll()
+        preferencesFlushItem?.cancel()
+        preferencesFlushItem = nil
+        let store = preferences
+        preferencesQueue.async { store.resetAll() }
         for idx in apps.indices {
             apps[idx].volume = 1.0
             apps[idx].isMuted = false
@@ -318,11 +338,31 @@ public final class AudioMixerEngine {
             isMuted: app.isMuted,
             preferredOutputDeviceUID: app.customOutputDeviceUID
         )
-        let appID = app.id
+        // Debounced: dragging a slider would otherwise JSON-encode and write every tick.
+        pendingPreferences[app.id] = pref
+        preferencesFlushItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.flushPendingPreferences() }
+        }
+        preferencesFlushItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: item)
+    }
+
+    private func flushPendingPreferences() {
+        preferencesFlushItem?.cancel()
+        preferencesFlushItem = nil
+        let batch = pendingPreferences
+        pendingPreferences.removeAll()
+        guard !batch.isEmpty else { return }
         let store = preferences
         preferencesQueue.async {
-            store.setPreference(pref, for: appID)
+            for (appID, pref) in batch { store.setPreference(pref, for: appID) }
         }
+    }
+
+    /// Saved preference, including a change still waiting to be written.
+    private func savedPreference(for appID: String) -> AppAudioPreference {
+        pendingPreferences[appID] ?? preferences.preference(for: appID)
     }
 
     // MARK: - Hardware Device Change Detection
@@ -395,7 +435,7 @@ public final class AudioMixerEngine {
             let shouldDisplay = group.isRunningOutput || withinTrackSkipGrace || withinInteractionHold
             guard shouldDisplay else { continue }
 
-            let savedPref = preferences.preference(for: group.id)
+            let savedPref = savedPreference(for: group.id)
 
             if var current = existingByID[group.id] {
                 current.displayName = group.displayName
@@ -441,8 +481,9 @@ public final class AudioMixerEngine {
             onAppsStructureChanged?()
         }
 
-        // Even when the panel is closed, schedule one cleanup pass after grace expires so background taps tear down cleanly
-        if hasPendingGraceExpiry && !isPopoverVisible {
+        // Schedule one cleanup pass after the grace period expires (panel open or closed),
+        // so rows and background taps for apps that stopped playing go away on time.
+        if hasPendingGraceExpiry {
             graceExpiryWorkItem?.cancel()
             let item = DispatchWorkItem { [weak self] in
                 Task { @MainActor [weak self] in
@@ -470,7 +511,7 @@ public final class AudioMixerEngine {
         for objID in allLiveObjectIDs where perProcessListeners[objID] == nil {
             let notifyChange: @Sendable () -> Void = { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.refreshAudioProcesses()
+                    self?.scheduleProcessRefresh()
                 }
             }
             perProcessListeners[objID] = [

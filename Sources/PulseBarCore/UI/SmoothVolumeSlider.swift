@@ -47,7 +47,7 @@ public struct SmoothVolumeSlider: View {
                     .fill(colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.09))
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.14 : 0.35), lineWidth: 0.5)
+                            .strokeBorder((colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.049)), lineWidth: 0.5)
                     )
                     .frame(height: trackHeight)
 
@@ -71,7 +71,7 @@ public struct SmoothVolumeSlider: View {
                         .fill(
                             (isMuted && !isDragging)
                                 ? Color.secondary.opacity(0.32)
-                                : Color.white.opacity(colorScheme == .dark ? 0.93 : 0.96)
+                                : (colorScheme == .dark ? Color.white.opacity(0.93) : Color.black.opacity(0.09))
                         )
                         .frame(width: max(trackHeight * 0.65, fillWidth), height: trackHeight)
                 }

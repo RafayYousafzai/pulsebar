@@ -110,7 +110,7 @@ public struct AppAudioRowView: View {
                             Capsule(style: .continuous)
                                 .fill(customDevice != nil
                                       ? Color.accentColor.opacity(0.18)
-                                      : Color.white.opacity(colorScheme == .dark ? 0.10 : 0.42))
+                                      : (colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.059)))
                         )
                     }
                     .menuStyle(.borderlessButton)
@@ -152,10 +152,10 @@ public struct AppAudioRowView: View {
         .padding(.vertical, 9)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.white.opacity(colorScheme == .dark ? 0.075 : 0.35))
+                .fill((colorScheme == .dark ? Color.white.opacity(0.075) : Color.black.opacity(0.049)))
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.13 : 0.50), lineWidth: 0.6)
+                        .strokeBorder((colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.07)), lineWidth: 0.6)
                 )
         )
     }

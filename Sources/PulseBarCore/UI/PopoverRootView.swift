@@ -50,10 +50,10 @@ public struct PopoverRootView: View {
                     .padding(.vertical, 14)
                     .background(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color.white.opacity(colorScheme == .dark ? 0.06 : 0.30))
+                            .fill((colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.042)))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.11 : 0.45), lineWidth: 0.5)
+                                    .strokeBorder((colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.063)), lineWidth: 0.5)
                             )
                     )
                 } else if engine.apps.count <= 6 {
@@ -118,7 +118,7 @@ public struct PopoverRootView: View {
                         .frame(width: 24, height: 22)
                         .background(
                             Circle()
-                                .fill(Color.white.opacity(colorScheme == .dark ? 0.08 : 0.35))
+                                .fill((colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.049)))
                         )
                 }
                 .menuStyle(.borderlessButton)

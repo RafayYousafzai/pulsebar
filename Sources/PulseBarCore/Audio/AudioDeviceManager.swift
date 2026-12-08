@@ -70,8 +70,11 @@ public final class AudioDeviceManager: @unchecked Sendable {
                 selector: kAudioHardwarePropertyDefaultOutputDevice,
                 queue: listenerQueue
             ) { [weak self] in
-                self?.attachDefaultDeviceListeners()
-                self?.onDefaultDeviceChanged?()
+                // Re-attach on main: startMonitoring/stopMonitoring mutate the same array there.
+                DispatchQueue.main.async { [weak self] in
+                    self?.attachDefaultDeviceListeners()
+                    self?.onDefaultDeviceChanged?()
+                }
             }
         ]
         attachDefaultDeviceListeners()
