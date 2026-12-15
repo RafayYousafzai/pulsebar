@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        if MoveToApplications.offerIfNeeded() { return }
 
         let mixerEngine = AudioMixerEngine()
         mixerEngine.start()
