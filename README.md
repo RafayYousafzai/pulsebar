@@ -23,7 +23,7 @@ Most macOS volume mixers install a virtual HAL audio driver that hijacks your sy
 ## Requirements
 
 - **macOS 15.0+** (native **Liquid Glass** UI on **macOS 26.0+**)
-- **Xcode / Swift 6.0+** (for building from source)
+- **Xcode 26+ / Swift 6.0+** (for building from source; Xcode compiles the adaptive app icon, and with only the Command Line Tools the build uses a flat icon)
 
 ---
 

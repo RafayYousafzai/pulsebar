@@ -23,14 +23,15 @@ chmod +x "$MACOS_DIR/PulseBar"
 cp "$PROJECT_DIR/Info.plist" "$CONTENTS_DIR/Info.plist"
 printf "APPL????" > "$CONTENTS_DIR/PkgInfo"
 
-# Generate crisp macOS squircle AppIcon.icns
-ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
-rm -rf "$ICONSET_DIR"
-mkdir -p "$ICONSET_DIR"
-
-swift "$PROJECT_DIR/Scripts/generate_icon.swift" "$ICONSET_DIR"
-iconutil -c icns "$ICONSET_DIR" -o "$RESOURCES_DIR/AppIcon.icns"
-rm -rf "$ICONSET_DIR"
+# App icon: compile the Icon Composer document so macOS draws it in every icon style
+# (Default, Dark, Clear, Tinted). Needs Xcode 26+; without it the build uses the flat fallback.
+# Both files come from barkit/scripts/generate-icons.swift in the website repo.
+if ! xcrun actool "$PROJECT_DIR/Resources/AppIcon.icon" --compile "$RESOURCES_DIR" \
+    --platform macosx --target-device mac --minimum-deployment-target 15.0 \
+    --app-icon AppIcon --output-partial-info-plist "$BUILD_DIR/AppIcon-partial.plist" --optimization space >/dev/null 2>&1; then
+    echo "    actool unavailable: using the flat icon (install Xcode 26+ for the adaptive one)"
+    cp "$PROJECT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
 
 echo "==> Signing PulseBar.app..."
 codesign --force --deep --sign - "$APP_BUNDLE"
