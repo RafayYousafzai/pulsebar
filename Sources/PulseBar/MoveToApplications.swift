@@ -10,12 +10,19 @@ import Darwin
 enum MoveToApplications {
     private static let dontAskKey = "MoveToApplicationsDontAsk"
 
-    /// Shows the offer when needed. Returns true when the app is relaunching from Applications,
+    /// Shows the offer when needed, or quietly fixes an app in Applications that macOS still runs from a
+    /// temporary copy. Returns true when the app is relaunching from Applications,
     /// in which case the caller should skip the rest of its startup.
     static func offerIfNeeded() -> Bool {
         let running = Bundle.main.bundleURL.resolvingSymlinksInPath()
         let original = originalLocation(of: running)
-        if isInApplicationsFolder(original.path) || isDeveloperBuild(original.path) { return false }
+        if isInApplicationsFolder(original.path) {
+            // In Applications, but macOS still runs it from a temporary copy because the download flag
+            // survived the move (Finder doesn't always clear it). Clear it and reopen once, silently:
+            // the person already chose to open the app, and this is what Finder normally does.
+            return original.path != running.path && clearDownloadFlagAndReopen(original)
+        }
+        if isDeveloperBuild(original.path) { return false }
         if UserDefaults.standard.bool(forKey: dontAskKey) { return false }
 
         let bundleName = running.lastPathComponent
@@ -120,6 +127,16 @@ enum MoveToApplications {
         guard isTranslocated(url as CFURL, &translocated, nil), translocated,
               let original = originalPath(url as CFURL, nil)?.takeRetainedValue() else { return url }
         return original as URL
+    }
+
+    /// Returns true when the app is reopening from `url` without the download flag.
+    private static func clearDownloadFlagAndReopen(_ url: URL) -> Bool {
+        removeQuarantine(at: url)
+        // If the flag couldn't be removed (no write access), reopening would loop: keep running instead.
+        guard getxattr(url.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) < 0 else { return false }
+        relaunch(url)
+        NSApp.terminate(nil)
+        return true
     }
 
     private static func removeQuarantine(at url: URL) {
