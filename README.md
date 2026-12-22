@@ -11,7 +11,7 @@ Most macOS volume mixers install a virtual HAL audio driver that hijacks your sy
 **PulseBar takes a different approach:**
 
 - **Zero Virtual Drivers**: Uses macOS's native `AudioHardwareCreateProcessTap` (`CATapDescription`). Your System Default output stays untouched, and Mac hardware volume keys, Touch Bar, and AirPods stem controls work 100% natively.
-- **Zero-Overhead Pass-Through**: Apps at `100%` volume on System Default use **0 active taps** and add **0 samples of latency**.
+- **Zero-Overhead Pass-Through**: Apps at `100%` volume on System Default use **0 active taps** and add **0 samples of latency**. (While the panel is open, an app you have just adjusted keeps its tap until you close it.)
 - **Crash-Proof Unmuting**: Active taps use `CATapMutedWhenTapped`, so `coreaudiod` immediately restores direct hardware audio if PulseBar quits—even on force-quit.
 - **Real macOS Liquid Glass UI**: Floating borderless `NSPanel` backed by `NSGlassEffectView` (`26pt` continuous corners, concentric frosted cards, 120 Hz zero-lag pill sliders).
 - **Per-App Volume, Mute & Output Routing**: Adjust any app from `0–100%`, one-click mute/unmute, or route individual apps to different output devices (e.g., Music on MacBook Speakers while calls stay on AirPods).
@@ -22,6 +22,7 @@ Most macOS volume mixers install a virtual HAL audio driver that hijacks your sy
 
 ## Requirements
 
+- A Mac with **Apple silicon or Intel**
 - **macOS 15.0+** (native **Liquid Glass** UI on **macOS 26.0+**)
 - **Xcode 26+ / Swift 6.0+** (for building from source; Xcode compiles the adaptive app icon, and with only the Command Line Tools the build uses a flat icon)
 
